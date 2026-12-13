@@ -241,7 +241,7 @@ export default function Dashboard() {
     const unrealized = allInvestments
       .filter((inv) => inv.status === 'active')
       .reduce((sum, inv) => sum + (inv.profit || 0), 0);
-    return realized + unrealized;
+    return Math.max(0, realized + unrealized);
   }, [userData, allInvestments]);
 
   return (

@@ -128,6 +128,28 @@ export default function AdminDashboard() {
   const [deactivatingUser, setDeactivatingUser] = useState<any>(null);
   const [deletingUser, setDeletingUser] = useState<any>(null);
   const [isDeletingUser, setIsDeletingUser] = useState(false);
+  const [activeInvestments, setActiveInvestments] = useState<any[]>([]);
+  const [editingFinancialUser, setEditingFinancialUser] = useState<any>(null);
+  const [financialModes, setFinancialModes] = useState<{
+    balance: 'set' | 'adjust';
+    totalEarnings: 'set' | 'adjust';
+    totalInvested: 'set' | 'adjust';
+  }>({
+    balance: 'set',
+    totalEarnings: 'set',
+    totalInvested: 'set',
+  });
+  const [financialInputs, setFinancialInputs] = useState<{
+    balance: string;
+    totalEarnings: string;
+    totalInvested: string;
+  }>({
+    balance: '',
+    totalEarnings: '',
+    totalInvested: '',
+  });
+  const [financialError, setFinancialError] = useState<string | null>(null);
+  const [isSavingFinancials, setIsSavingFinancials] = useState(false);
   const [isSavingActivationConfig, setIsSavingActivationConfig] = useState(false);
   const [plans, setPlans] = useState<any[]>([]);
   const [wallets, setWallets] = useState<any[]>([]);
@@ -209,6 +231,14 @@ export default function AdminDashboard() {
     const unsubTx = onSnapshot(query(collection(db, 'transactions'), orderBy('createdAt', 'desc')), (snap) => {
       setTransactions(snap.docs.map(doc => ({ id: doc.id, ...doc.data() })));
     }, (e) => console.warn('Transactions snapshot notice:', e.message || e));
+
+    const unsubActiveInv = onSnapshot(
+      query(collection(db, 'investments'), where('status', '==', 'active')),
+      (snap) => {
+        setActiveInvestments(snap.docs.map(doc => ({ id: doc.id, ...doc.data() })));
+      },
+      (e) => console.warn('Active investments snapshot notice:', e.message || e)
+    );
 
     const unsubPlans = onSnapshot(collection(db, 'plans'), (snap) => {
       const sortedPlans = snap.docs.map(doc => ({ id: doc.id, ...doc.data() } as any))
@@ -368,9 +398,11 @@ export default function AdminDashboard() {
     return () => {
       unsubUsers();
       unsubTx();
+      unsubActiveInv();
       unsubPlans();
       unsubWallets();
       unsubConfig();
+      unsubSmtp();
       unsubVisitors();
       unsubVisitorNotifs();
       unsubActivationReqs();
@@ -825,20 +857,164 @@ export default function AdminDashboard() {
     }
   };
 
-  const handleModifyBalance = async (user: any) => {
-    const amountStr = prompt(`Current Balance: $${user.balance}. Enter amount to ADD (use - to subtract):`);
-    if (!amountStr) return;
-    
-    const amount = parseFloat(amountStr);
-    if (isNaN(amount)) return;
+  const roundUsd = (n: number) => Math.round((Number(n) || 0) * 100) / 100;
 
+  const formatUsd = (n: number) =>
+    `$${(Number(n) || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+  const activeUnrealizedByUser = useMemo(() => {
+    const map: Record<string, { profit: number; count: number }> = {};
+    activeInvestments.forEach((inv) => {
+      const uid = inv.userId;
+      if (!uid) return;
+      if (!map[uid]) map[uid] = { profit: 0, count: 0 };
+      map[uid].profit += Number(inv.profit) || 0;
+      map[uid].count += 1;
+    });
+    return map;
+  }, [activeInvestments]);
+
+  const getUserFinancialBreakdown = (u: any) => {
+    const uid = u?.uid || u?.id;
+    const balance = roundUsd(Number(u?.balance) || 0);
+    const totalInvested = roundUsd(Number(u?.totalInvested) || 0);
+    const totalProfit = roundUsd(Number(u?.totalProfit) || 0);
+    const referralEarnings = roundUsd(Number(u?.referralEarnings) || 0);
+    const activeInfo = uid ? activeUnrealizedByUser[uid] || { profit: 0, count: 0 } : { profit: 0, count: 0 };
+    const unrealizedProfit = roundUsd(activeInfo.profit);
+    const totalEarnings = Math.max(0, roundUsd(totalProfit + referralEarnings + unrealizedProfit));
+    return {
+      balance,
+      totalInvested,
+      totalProfit,
+      referralEarnings,
+      unrealizedProfit,
+      activePlanCount: activeInfo.count,
+      totalEarnings,
+    };
+  };
+
+  const openFinancialEditor = (u: any) => {
+    const breakdown = getUserFinancialBreakdown(u);
+    setEditingFinancialUser(u);
+    setFinancialModes({
+      balance: 'set',
+      totalEarnings: 'set',
+      totalInvested: 'set',
+    });
+    setFinancialInputs({
+      balance: breakdown.balance.toFixed(2),
+      totalEarnings: breakdown.totalEarnings.toFixed(2),
+      totalInvested: breakdown.totalInvested.toFixed(2),
+    });
+    setFinancialError(null);
+  };
+
+  const resolveFieldPreview = (
+    currentVal: number,
+    mode: 'set' | 'adjust',
+    rawInput: string
+  ): { valid: boolean; value: number } => {
+    const trimmed = rawInput.trim();
+    if (trimmed === '') {
+      return mode === 'adjust' ? { valid: true, value: currentVal } : { valid: false, value: currentVal };
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed)) {
+      return { valid: false, value: currentVal };
+    }
+    const next = mode === 'set' ? roundUsd(parsed) : roundUsd(currentVal + parsed);
+    if (next < 0) {
+      return { valid: false, value: next };
+    }
+    return { valid: true, value: next };
+  };
+
+  const handleFieldModeSwitch = (
+    field: 'balance' | 'totalEarnings' | 'totalInvested',
+    nextMode: 'set' | 'adjust',
+    currentVal: number
+  ) => {
+    if (financialModes[field] === nextMode) return;
+    setFinancialModes((prev) => ({ ...prev, [field]: nextMode }));
+    setFinancialInputs((prev) => ({
+      ...prev,
+      [field]: nextMode === 'set' ? currentVal.toFixed(2) : '',
+    }));
+    setFinancialError(null);
+  };
+
+  const handleSaveUserFinancials = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (!editingFinancialUser || isSavingFinancials) return;
+
+    const breakdown = getUserFinancialBreakdown(editingFinancialUser);
+    const balanceRes = resolveFieldPreview(breakdown.balance, financialModes.balance, financialInputs.balance);
+    const earningsRes = resolveFieldPreview(breakdown.totalEarnings, financialModes.totalEarnings, financialInputs.totalEarnings);
+    const investedRes = resolveFieldPreview(breakdown.totalInvested, financialModes.totalInvested, financialInputs.totalInvested);
+
+    if (!balanceRes.valid || !earningsRes.valid || !investedRes.valid) {
+      setFinancialError('Please enter valid non-negative numbers for Balance, Total Earnings, and Total Invested.');
+      return;
+    }
+
+    const nextBalance = balanceRes.value;
+    const nextTotalEarnings = earningsRes.value;
+    const nextTotalInvested = investedRes.value;
+
+    const balanceChanged = Math.abs(nextBalance - breakdown.balance) >= 0.005;
+    const earningsChanged = Math.abs(nextTotalEarnings - breakdown.totalEarnings) >= 0.005;
+    const investedChanged = Math.abs(nextTotalInvested - breakdown.totalInvested) >= 0.005;
+
+    if (!balanceChanged && !earningsChanged && !investedChanged) {
+      toast.info('No financial changes to save.');
+      setEditingFinancialUser(null);
+      return;
+    }
+
+    const updates: Record<string, any> = {
+      updatedAt: serverTimestamp(),
+    };
+    const changedLabels: string[] = [];
+
+    if (balanceChanged) {
+      updates.balance = nextBalance;
+      changedLabels.push(`Balance ${formatUsd(nextBalance)}`);
+    }
+
+    if (investedChanged) {
+      updates.totalInvested = nextTotalInvested;
+      changedLabels.push(`Total Invested ${formatUsd(nextTotalInvested)}`);
+    }
+
+    if (earningsChanged) {
+      // Dashboard displays: totalProfit + referralEarnings + activeUnrealizedProfit.
+      // Compute totalProfit (and preserve referralEarnings whenever possible) so user Dashboard matches exact target.
+      const otherEarnings = roundUsd(breakdown.referralEarnings + breakdown.unrealizedProfit);
+      if (nextTotalEarnings >= otherEarnings) {
+        updates.totalProfit = roundUsd(nextTotalEarnings - otherEarnings);
+      } else if (nextTotalEarnings >= breakdown.unrealizedProfit) {
+        updates.totalProfit = 0;
+        updates.referralEarnings = roundUsd(nextTotalEarnings - breakdown.unrealizedProfit);
+      } else {
+        updates.referralEarnings = 0;
+        updates.totalProfit = roundUsd(nextTotalEarnings - breakdown.unrealizedProfit);
+      }
+      changedLabels.push(`Total Earnings ${formatUsd(nextTotalEarnings)}`);
+    }
+
+    setIsSavingFinancials(true);
+    setFinancialError(null);
     try {
-      await updateDoc(doc(db, 'users', user.id), {
-        balance: increment(amount)
-      });
-      toast.success(`User balance updated by $${amount}`);
-    } catch (e: any) {
-      toast.error('Error updating balance');
+      await updateDoc(doc(db, 'users', editingFinancialUser.id), updates);
+      toast.success(`Updated ${editingFinancialUser.displayName || editingFinancialUser.email || 'user'}: ${changedLabels.join(' · ')}`);
+      setEditingFinancialUser(null);
+    } catch (err: any) {
+      console.error('Error updating user financials:', err);
+      setFinancialError(err?.message || 'Failed to save financial changes. Please try again.');
+      toast.error('Failed to update user financials');
+    } finally {
+      setIsSavingFinancials(false);
     }
   };
 
@@ -1517,9 +1693,11 @@ export default function AdminDashboard() {
       </div>
 
                <Card className="bg-card border-border rounded-3xl overflow-hidden shadow-md">
-                  {/* Mobile Card View (avoids horizontal scroll hiding Delete button on phones) */}
+                  {/* Mobile Card View (avoids horizontal scroll hiding actions on phones) */}
                   <div className="md:hidden divide-y divide-border">
-                     {filteredUsers.map(u => (
+                     {filteredUsers.map(u => {
+                       const fin = getUserFinancialBreakdown(u);
+                       return (
                        <div key={u.id} className="p-5 space-y-4">
                           <div className="flex items-start justify-between gap-3">
                              <div className="flex items-center gap-3 min-w-0">
@@ -1532,28 +1710,46 @@ export default function AdminDashboard() {
                                    <p className="text-[10px] font-mono text-white/30 mt-0.5">REF: {u.referralCode || 'NONE'}</p>
                                 </div>
                              </div>
-                             <div className="text-right shrink-0">
-                                <p className="text-lg font-black italic text-white font-mono">${u.balance?.toLocaleString() || '0'}</p>
-                                <div className="flex items-center justify-end gap-1.5 mt-1">
-                                   {u.accountStatus === 'inactive' ? (
-                                     <Badge className="uppercase text-[8px] font-black px-2 py-0.5 rounded-md border border-amber-500/30 bg-amber-500/15 text-amber-400">
-                                        INACTIVE
-                                     </Badge>
-                                   ) : (
-                                     <Badge className="uppercase text-[8px] font-black px-2 py-0.5 rounded-md border border-green-500/30 bg-green-500/15 text-green-400">
-                                        ACTIVE
-                                     </Badge>
-                                   )}
-                                   <Badge className={`uppercase text-[8px] font-black px-2 py-0.5 rounded-md border-none ${u.status === 'active' ? 'bg-green-100 text-green-600' : 'bg-red-100 text-red-600'}`}>
-                                      {u.status}
-                                   </Badge>
-                                </div>
+                             <div className="flex items-center justify-end gap-1.5 shrink-0">
+                                {u.accountStatus === 'inactive' ? (
+                                  <Badge className="uppercase text-[8px] font-black px-2 py-0.5 rounded-md border border-amber-500/30 bg-amber-500/15 text-amber-400">
+                                     INACTIVE
+                                  </Badge>
+                                ) : (
+                                  <Badge className="uppercase text-[8px] font-black px-2 py-0.5 rounded-md border border-green-500/30 bg-green-500/15 text-green-400">
+                                     ACTIVE
+                                  </Badge>
+                                )}
+                                <Badge className={`uppercase text-[8px] font-black px-2 py-0.5 rounded-md border-none ${u.status === 'active' ? 'bg-green-100 text-green-600' : 'bg-red-100 text-red-600'}`}>
+                                   {u.status}
+                                </Badge>
+                             </div>
+                          </div>
+
+                          <div className="grid grid-cols-3 gap-2 rounded-2xl bg-background/80 border border-white/10 p-3">
+                             <div className="min-w-0">
+                                <p className="text-[8px] font-black uppercase tracking-widest text-white/40">Balance</p>
+                                <p className="text-xs font-black italic text-white font-mono tabular-nums truncate mt-0.5">{formatUsd(fin.balance)}</p>
+                             </div>
+                             <div className="min-w-0">
+                                <p className="text-[8px] font-black uppercase tracking-widest text-emerald-400/70">Earnings</p>
+                                <p className="text-xs font-black italic text-emerald-400 font-mono tabular-nums truncate mt-0.5">{formatUsd(fin.totalEarnings)}</p>
+                             </div>
+                             <div className="min-w-0">
+                                <p className="text-[8px] font-black uppercase tracking-widest text-primary/70">Invested</p>
+                                <p className="text-xs font-black italic text-primary font-mono tabular-nums truncate mt-0.5">{formatUsd(fin.totalInvested)}</p>
                              </div>
                           </div>
 
                           <div className="flex flex-wrap items-center gap-2 pt-1">
-                             <Button size="sm" variant="outline" className="h-9 border-border bg-background text-[10px] font-black uppercase rounded-xl hover:bg-white/5 text-white cursor-pointer" onClick={() => handleModifyBalance(u)}>
-                                Set Balance
+                             <Button
+                               size="sm"
+                               variant="outline"
+                               className="h-9 border-primary/40 bg-primary/10 text-[10px] font-black uppercase rounded-xl hover:bg-primary hover:text-primary-foreground text-primary cursor-pointer gap-1.5"
+                               onClick={() => openFinancialEditor(u)}
+                             >
+                                <SlidersHorizontal size={12} />
+                                Edit Financials
                              </Button>
                              {u.accountStatus === 'inactive' ? (
                                <Button
@@ -1602,7 +1798,8 @@ export default function AdminDashboard() {
                              )}
                           </div>
                        </div>
-                     ))}
+                       );
+                     })}
                      {filteredUsers.length === 0 && (
                        <div className="py-16 text-center text-white/30 italic uppercase font-black text-xs tracking-widest">
                          No users found
@@ -1616,7 +1813,7 @@ export default function AdminDashboard() {
                         <thead className="bg-white/5 border-b border-border">
                            <tr>
                               <th className="p-6 text-[10px] font-black uppercase text-white/40">User Profile</th>
-                              <th className="p-6 text-[10px] font-black uppercase text-white/40">Balance Status</th>
+                              <th className="p-6 text-[10px] font-black uppercase text-white/40">Financials</th>
                               <th className="p-6 text-[10px] font-black uppercase text-white/40">Referral ID</th>
                               <th className="p-6 text-[10px] font-black uppercase text-white/40">Account Status</th>
                               <th className="p-6 text-[10px] font-black uppercase text-white/40">Access</th>
@@ -1624,7 +1821,9 @@ export default function AdminDashboard() {
                            </tr>
                         </thead>
                         <tbody className="divide-y divide-border">
-                           {filteredUsers.map(u => (
+                           {filteredUsers.map(u => {
+                             const fin = getUserFinancialBreakdown(u);
+                             return (
                              <tr key={u.id} className="hover:bg-white/5 transition-all group">
                                 <td className="p-6">
                                    <div className="flex items-center gap-4">
@@ -1638,8 +1837,16 @@ export default function AdminDashboard() {
                                    </div>
                                 </td>
                                 <td className="p-6">
-                                   <p className="text-xl font-black italic text-white font-mono">${u.balance?.toLocaleString() || '0'}</p>
-                                   <p className="text-[9px] text-white/40 font-bold uppercase tracking-widest mt-1">Available Funds</p>
+                                   <p className="text-lg font-black italic text-white font-mono tabular-nums">{formatUsd(fin.balance)}</p>
+                                   <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10px] font-mono tabular-nums mt-1">
+                                      <span className="text-emerald-400 font-bold">
+                                        Earnings: {formatUsd(fin.totalEarnings)}
+                                      </span>
+                                      <span className="text-white/25">•</span>
+                                      <span className="text-primary font-bold">
+                                        Invested: {formatUsd(fin.totalInvested)}
+                                      </span>
+                                   </div>
                                 </td>
                                 <td className="p-6">
                                    <p className="text-xs font-mono font-bold text-white/40 select-all">{u.referralCode || 'NONE'}</p>
@@ -1664,8 +1871,14 @@ export default function AdminDashboard() {
                                 </td>
                                 <td className="p-6 text-right">
                                    <div className="flex items-center justify-end gap-2">
-                                      <Button size="sm" variant="outline" className="h-9 border-border bg-background text-[10px] font-black uppercase rounded-xl hover:bg-white/5 text-white" onClick={() => handleModifyBalance(u)}>
-                                         Set Balance
+                                      <Button
+                                        size="sm"
+                                        variant="outline"
+                                        className="h-9 border-primary/40 bg-primary/10 text-[10px] font-black uppercase rounded-xl hover:bg-primary hover:text-primary-foreground text-primary cursor-pointer gap-1.5 px-3"
+                                        onClick={() => openFinancialEditor(u)}
+                                      >
+                                         <SlidersHorizontal size={12} />
+                                         Edit Financials
                                       </Button>
                                       {u.accountStatus === 'inactive' ? (
                                         <Button 
@@ -1715,7 +1928,8 @@ export default function AdminDashboard() {
                                    </div>
                                 </td>
                              </tr>
-                           ))}
+                             );
+                           })}
                         </tbody>
                      </table>
                   </div>
@@ -3006,6 +3220,303 @@ export default function AdminDashboard() {
           date={selectedActivationProof.submittedAt?.toDate ? format(selectedActivationProof.submittedAt.toDate(), 'MMM dd, yyyy HH:mm') : ''}
         />
       )}
+
+      {/* Edit User Financials Modal (Balance, Total Earnings, Total Invested) */}
+      <Dialog
+        open={Boolean(editingFinancialUser)}
+        onOpenChange={(open) => {
+          if (!open && !isSavingFinancials) {
+            setEditingFinancialUser(null);
+            setFinancialError(null);
+          }
+        }}
+      >
+        <DialogContent className="bg-card border-primary/30 text-white sm:max-w-xl rounded-3xl p-5 sm:p-7 max-h-[90dvh] overflow-y-auto shadow-2xl">
+          <DialogHeader>
+            <DialogTitle className="text-xl font-black italic uppercase tracking-tight text-white flex items-center gap-2.5">
+              <div className="size-9 rounded-xl bg-primary/15 border border-primary/30 flex items-center justify-center text-primary shrink-0">
+                <SlidersHorizontal className="size-4" />
+              </div>
+              Edit User Financials
+            </DialogTitle>
+            <DialogDescription className="text-white/60 text-xs mt-1.5 leading-relaxed">
+              Update Available Balance, Total Earnings, or Total Invested for{' '}
+              <span className="text-white font-bold">{editingFinancialUser?.displayName || editingFinancialUser?.email || 'this user'}</span>. Changes sync immediately to their dashboard.
+            </DialogDescription>
+          </DialogHeader>
+
+          {editingFinancialUser && (() => {
+            const breakdown = getUserFinancialBreakdown(editingFinancialUser);
+            const fieldsMeta: Array<{
+              key: 'balance' | 'totalEarnings' | 'totalInvested';
+              label: string;
+              subtitle: string;
+              currentVal: number;
+              accentClass: string;
+              icon: React.ReactNode;
+            }> = [
+              {
+                key: 'balance',
+                label: 'Available Balance',
+                subtitle: 'Withdrawable & investable wallet balance',
+                currentVal: breakdown.balance,
+                accentClass: 'text-white',
+                icon: <Wallet className="size-4 text-white/80" />,
+              },
+              {
+                key: 'totalEarnings',
+                label: 'Total Earnings',
+                subtitle:
+                  breakdown.activePlanCount > 0 || breakdown.referralEarnings > 0
+                    ? `Includes ${formatUsd(breakdown.totalProfit)} plan profit + ${formatUsd(breakdown.referralEarnings)} referral + ${formatUsd(breakdown.unrealizedProfit)} active (${breakdown.activePlanCount})`
+                    : 'Total returns & earnings displayed on user dashboard',
+                currentVal: breakdown.totalEarnings,
+                accentClass: 'text-emerald-400',
+                icon: <TrendingUp className="size-4 text-emerald-400" />,
+              },
+              {
+                key: 'totalInvested',
+                label: 'Total Invested',
+                subtitle: 'Cumulative capital allocated across investment plans',
+                currentVal: breakdown.totalInvested,
+                accentClass: 'text-primary',
+                icon: <DollarSign className="size-4 text-primary" />,
+              },
+            ];
+
+            const previews = {
+              balance: resolveFieldPreview(breakdown.balance, financialModes.balance, financialInputs.balance),
+              totalEarnings: resolveFieldPreview(breakdown.totalEarnings, financialModes.totalEarnings, financialInputs.totalEarnings),
+              totalInvested: resolveFieldPreview(breakdown.totalInvested, financialModes.totalInvested, financialInputs.totalInvested),
+            };
+
+            const hasChanges =
+              (previews.balance.valid && Math.abs(previews.balance.value - breakdown.balance) >= 0.005) ||
+              (previews.totalEarnings.valid && Math.abs(previews.totalEarnings.value - breakdown.totalEarnings) >= 0.005) ||
+              (previews.totalInvested.valid && Math.abs(previews.totalInvested.value - breakdown.totalInvested) >= 0.005);
+
+            return (
+              <form onSubmit={handleSaveUserFinancials} className="space-y-4 mt-2">
+                <div className="flex items-center justify-between gap-3 rounded-2xl bg-background/80 border border-white/10 px-4 py-3 text-xs">
+                  <div className="min-w-0">
+                    <p className="font-black italic text-white truncate">{editingFinancialUser.displayName || 'User'}</p>
+                    <p className="font-mono text-[11px] text-white/50 truncate">{editingFinancialUser.email}</p>
+                  </div>
+                  <Badge className="uppercase text-[9px] font-black px-2.5 py-1 rounded-lg bg-white/5 border border-white/10 text-white/70 shrink-0">
+                    {editingFinancialUser.accountStatus === 'inactive' ? 'Inactive' : 'Active'}
+                  </Badge>
+                </div>
+
+                {fieldsMeta.map((field) => {
+                  const mode = financialModes[field.key];
+                  const rawVal = financialInputs[field.key];
+                  const preview = previews[field.key];
+                  const delta = roundUsd(preview.value - field.currentVal);
+                  const isModified = preview.valid && Math.abs(delta) >= 0.005;
+
+                  return (
+                    <div
+                      key={field.key}
+                      className="rounded-2xl bg-background/70 border border-white/10 p-4 space-y-3"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="flex items-start gap-2.5 min-w-0">
+                          <div className="size-8 rounded-xl bg-white/5 border border-white/10 flex items-center justify-center shrink-0 mt-0.5">
+                            {field.icon}
+                          </div>
+                          <div className="min-w-0">
+                            <Label className="text-xs font-black uppercase tracking-wider text-white">
+                              {field.label}
+                            </Label>
+                            <p className="text-[10px] text-white/45 leading-snug mt-0.5">{field.subtitle}</p>
+                          </div>
+                        </div>
+
+                        <div className="inline-flex rounded-xl bg-white/5 border border-white/10 p-0.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleFieldModeSwitch(field.key, 'set', field.currentVal)}
+                            className={`px-2.5 py-1 rounded-lg text-[10px] font-black uppercase tracking-wider transition-all cursor-pointer ${
+                              mode === 'set'
+                                ? 'bg-primary text-primary-foreground shadow-sm'
+                                : 'text-white/55 hover:text-white'
+                            }`}
+                          >
+                            Set Exact
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleFieldModeSwitch(field.key, 'adjust', field.currentVal)}
+                            className={`px-2.5 py-1 rounded-lg text-[10px] font-black uppercase tracking-wider transition-all cursor-pointer ${
+                              mode === 'adjust'
+                                ? 'bg-primary text-primary-foreground shadow-sm'
+                                : 'text-white/55 hover:text-white'
+                            }`}
+                          >
+                            Adjust +/-
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
+                        <div className="relative flex-1">
+                          <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-xs font-mono font-black text-white/45">
+                            {mode === 'adjust' ? '±$' : '$'}
+                          </span>
+                          <Input
+                            type="number"
+                            step="any"
+                            placeholder={mode === 'set' ? field.currentVal.toFixed(2) : 'e.g. 250 or -100'}
+                            value={rawVal}
+                            onChange={(ev) => {
+                              setFinancialInputs((prev) => ({ ...prev, [field.key]: ev.target.value }));
+                              setFinancialError(null);
+                            }}
+                            className="bg-card border-white/15 h-11 pl-9 pr-3 rounded-xl font-mono tabular-nums text-sm font-bold text-white focus:border-primary"
+                          />
+                        </div>
+
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {mode === 'adjust' ? (
+                            [100, 500, 1000, -100].map((preset) => (
+                              <button
+                                key={preset}
+                                type="button"
+                                onClick={() => {
+                                  const currDelta = Number(financialInputs[field.key]) || 0;
+                                  const nextDelta = roundUsd(currDelta + preset);
+                                  setFinancialInputs((prev) => ({
+                                    ...prev,
+                                    [field.key]: String(nextDelta),
+                                  }));
+                                  setFinancialError(null);
+                                }}
+                                className="px-2.5 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-[10px] font-mono font-bold text-white/80 cursor-pointer transition-colors"
+                              >
+                                {preset > 0 ? `+$${preset}` : `-$${Math.abs(preset)}`}
+                              </button>
+                            ))
+                          ) : (
+                            <>
+                              {[500, 1000, 5000].map((preset) => (
+                                <button
+                                  key={preset}
+                                  type="button"
+                                  onClick={() => {
+                                    setFinancialInputs((prev) => ({
+                                      ...prev,
+                                      [field.key]: preset.toFixed(2),
+                                    }));
+                                    setFinancialError(null);
+                                  }}
+                                  className="px-2.5 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-[10px] font-mono font-bold text-white/80 cursor-pointer transition-colors"
+                                >
+                                  ${preset.toLocaleString()}
+                                </button>
+                              ))}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setFinancialInputs((prev) => ({ ...prev, [field.key]: '0.00' }));
+                                  setFinancialError(null);
+                                }}
+                                className="px-2.5 py-1.5 rounded-lg bg-white/5 hover:bg-red-500/15 border border-white/10 hover:border-red-500/30 text-[10px] font-mono font-bold text-white/60 hover:text-red-300 cursor-pointer transition-colors"
+                              >
+                                $0
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono tabular-nums pt-0.5">
+                        <span className="text-white/45">
+                          Current: <strong className={field.accentClass}>{formatUsd(field.currentVal)}</strong>
+                        </span>
+                        {!preview.valid ? (
+                          <span className="text-red-400 font-bold">
+                            {preview.value < 0 ? 'Result cannot be negative' : 'Enter a valid amount'}
+                          </span>
+                        ) : isModified ? (
+                          <span className="flex items-center gap-1.5">
+                            <span className="text-white/45">New:</span>
+                            <strong className={delta > 0 ? 'text-emerald-400' : 'text-amber-400'}>
+                              {formatUsd(preview.value)}
+                            </strong>
+                            <span className={`text-[10px] px-1.5 py-0.5 rounded-md ${delta > 0 ? 'bg-emerald-500/15 text-emerald-300' : 'bg-amber-500/15 text-amber-300'}`}>
+                              {delta > 0 ? `+${formatUsd(delta)}` : `-${formatUsd(Math.abs(delta))}`}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setFinancialInputs((prev) => ({
+                                  ...prev,
+                                  [field.key]: mode === 'set' ? field.currentVal.toFixed(2) : '',
+                                }));
+                                setFinancialError(null);
+                              }}
+                              className="text-[10px] text-white/45 hover:text-white underline ml-1 cursor-pointer"
+                            >
+                              Reset
+                            </button>
+                          </span>
+                        ) : (
+                          <span className="text-white/35">Unchanged</span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+
+                {financialError && (
+                  <div className="rounded-xl bg-red-500/10 border border-red-500/30 px-3.5 py-2.5 text-xs text-red-300 flex items-center gap-2">
+                    <AlertTriangle className="size-4 shrink-0 text-red-400" />
+                    <span>{financialError}</span>
+                  </div>
+                )}
+
+                <DialogFooter className="gap-2 sm:gap-2 pt-2">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    disabled={isSavingFinancials}
+                    onClick={() => {
+                      setEditingFinancialUser(null);
+                      setFinancialError(null);
+                    }}
+                    className="rounded-xl text-white/70 hover:text-white cursor-pointer"
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    type="submit"
+                    disabled={
+                      isSavingFinancials ||
+                      !hasChanges ||
+                      !previews.balance.valid ||
+                      !previews.totalEarnings.valid ||
+                      !previews.totalInvested.valid
+                    }
+                    className="bg-primary hover:bg-primary/90 text-primary-foreground font-black uppercase text-xs tracking-wider rounded-xl cursor-pointer gap-2 px-5"
+                  >
+                    {isSavingFinancials ? (
+                      <>
+                        <Loader2 className="size-4 animate-spin" />
+                        Saving Changes...
+                      </>
+                    ) : (
+                      <>
+                        <Check className="size-4" />
+                        Save Financials
+                      </>
+                    )}
+                  </Button>
+                </DialogFooter>
+              </form>
+            );
+          })()}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
