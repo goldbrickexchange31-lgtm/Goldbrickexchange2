@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { Logo } from '../components/Logo';
 import { motion, AnimatePresence } from 'motion/react';
 import { Link } from 'react-router-dom';
@@ -11,14 +11,18 @@ import {
   TrendingUp,
   Lock,
   CheckCircle2,
-  Sliders,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   ArrowUpRight,
   Building2,
   Cpu,
   Bot as BotIcon,
   Menu,
-  X
+  X,
+  Quote,
+  Pause,
+  Play
 } from 'lucide-react';
 import { usePWA } from '../lib/PWAContext';
 import { IOSInstallGuide } from '../components/IOSInstallGuide';
@@ -87,14 +91,111 @@ const RECENT_ACTIVITIES = [
   { user: 'Sophie M.', amount: '$3,450.00', action: 'Yield Payout', time: '18m ago', flag: '🇫🇷' },
 ];
 
+interface InvestorTestimonial {
+  name: string;
+  initials: string;
+  role: string;
+  location: string;
+  flag: string;
+  tier: string;
+  allocated: string;
+  payoutSpeed: string;
+  cycles: string;
+  quote: string;
+}
+
+const INVESTOR_TESTIMONIALS: InvestorTestimonial[] = [
+  {
+    name: 'Julian Montgomery',
+    initials: 'JM',
+    role: 'Managing Partner, Helvetia Digital Partners',
+    location: 'Zurich, Switzerland',
+    flag: '🇨🇭',
+    tier: 'Sovereign Institutional',
+    allocated: '$120,000',
+    payoutSpeed: '11 min avg',
+    cycles: '14 Cycles',
+    quote:
+      "Moving reserve liquidity from slow multi-day bank wires into GoldBrick's automated vaults cut our settlement wait to under twelve minutes. Every cycle payout reconciles cleanly on-chain with zero manual intervention."
+  },
+  {
+    name: 'Dr. Evelyn Vance',
+    initials: 'EV',
+    role: 'Principal Economist, Thames Advisory Group',
+    location: 'London, United Kingdom',
+    flag: '🇬🇧',
+    tier: 'Private Wealth Tier',
+    allocated: '$65,000',
+    payoutSpeed: '9 min avg',
+    cycles: '9 Cycles',
+    quote:
+      'Cold hardware custody and clear audit tracking were my non-negotiables before allocating capital. Across nine completed cycles, every scheduled USDT settlement has reached my wallet within minutes of maturity.'
+  },
+  {
+    name: 'Marcus Sterling',
+    initials: 'MS',
+    role: 'Founder, Sterling Precision Logistics',
+    location: 'Austin, Texas, USA',
+    flag: '🇺🇸',
+    tier: 'Private Wealth Tier',
+    allocated: '$38,500',
+    payoutSpeed: '14 min avg',
+    cycles: '11 Cycles',
+    quote:
+      'I started with a single Starter Vault position to test withdrawal speed before scaling up. When I moved to Private Wealth, the priority support team verified my multi-chain payout address in under five minutes.'
+  },
+  {
+    name: 'Nadia Al-Mansoor',
+    initials: 'NA',
+    role: 'Director of Private Assets, Crescent Holdings',
+    location: 'Dubai, UAE',
+    flag: '🇦🇪',
+    tier: 'Sovereign Institutional',
+    allocated: '$210,000',
+    payoutSpeed: '8 min avg',
+    cycles: '18 Cycles',
+    quote:
+      'Traditional brokers locked our liquidity behind rigid weekday cutoffs. GoldBrick executes automated spreads around the clock and routes direct cold-wallet settlements smoothly even over weekends.'
+  },
+  {
+    name: 'Kenji Takahashi',
+    initials: 'KT',
+    role: 'Lead Systems Architect, Kanto Cloud Labs',
+    location: 'Tokyo, Japan',
+    flag: '🇯🇵',
+    tier: 'Private Wealth Tier',
+    allocated: '$48,000',
+    payoutSpeed: '12 min avg',
+    cycles: '10 Cycles',
+    quote:
+      'Having transparent cycle timelines alongside automated execution eliminates guesswork. What convinced me most was consistency across ten consecutive settlement windows without a single delayed transfer.'
+  },
+  {
+    name: 'Claire Beaumont',
+    initials: 'CB',
+    role: 'Portfolio Controller, Rhône Asset Management',
+    location: 'Lyon, France',
+    flag: '🇫🇷',
+    tier: 'Sovereign Institutional',
+    allocated: '$94,000',
+    payoutSpeed: '10 min avg',
+    cycles: '12 Cycles',
+    quote:
+      'Every deposit verification and withdrawal transfer is logged clearly in our client ledger. Instant Bitcoin and USDT liquidity backed by 1:1 reserves fits effortlessly into our treasury workflow.'
+  }
+];
+
 export default function LandingPage() {
   const { isInstallable, handleInstallClick, showIOSInstructions, setShowIOSInstructions } = usePWA();
 
   const [adminPlans, setAdminPlans] = useState<any[]>(DEFAULT_FALLBACK_PLANS);
-  const [selectedPlanIndex, setSelectedPlanIndex] = useState<number>(0);
-  const [calcAmount, setCalcAmount] = useState<number>(5000);
   const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
   const [expandedFaq, setExpandedFaq] = useState<number | null>(0);
+  const [activeSlide, setActiveSlide] = useState<number>(0);
+  const [slideDirection, setSlideDirection] = useState<1 | -1>(1);
+  const [isCarouselPaused, setIsCarouselPaused] = useState<boolean>(false);
+  const [isHoveringCarousel, setIsHoveringCarousel] = useState<boolean>(false);
+  const touchStartXRef = useRef<number | null>(null);
 
   useEffect(() => {
     const unsub = onSnapshot(
@@ -105,9 +206,6 @@ export default function LandingPage() {
             .map((d) => ({ id: d.id, ...(d.data() as any) }))
             .sort((a, b) => (a.minDeposit || 0) - (b.minDeposit || 0));
           setAdminPlans(loaded);
-          if (loaded[0]?.minDeposit) {
-            setCalcAmount(Math.max(500, loaded[0].minDeposit));
-          }
         }
       },
       (err) => {
@@ -118,23 +216,38 @@ export default function LandingPage() {
     return () => unsub();
   }, []);
 
-  const activePlan = adminPlans[selectedPlanIndex] || adminPlans[0] || DEFAULT_FALLBACK_PLANS[0];
-  const minDeposit = activePlan.minDeposit || 100;
-  const maxDeposit = activePlan.maxDeposit || 100000;
-  const profitValue = activePlan.profitValue || activePlan.dailyROI || activePlan.roi || 0;
-  const isFixedProfit = activePlan.profitType === 'fixed';
+  const totalSlides = INVESTOR_TESTIMONIALS.length;
 
-  const calculatedProfit = isFixedProfit
-    ? (calcAmount / (minDeposit || 1)) * profitValue
-    : (calcAmount * profitValue) / 100;
+  const goToSlide = useCallback(
+    (nextIndex: number, dir?: 1 | -1) => {
+      const normalized = (nextIndex + totalSlides) % totalSlides;
+      if (normalized === activeSlide) return;
+      if (dir) {
+        setSlideDirection(dir);
+      } else {
+        setSlideDirection(normalized > activeSlide ? 1 : -1);
+      }
+      setActiveSlide(normalized);
+    },
+    [activeSlide, totalSlides]
+  );
 
-  const durationText = activePlan.durationDays
-    ? `${activePlan.durationDays} Days`
-    : activePlan.durationHours
-    ? `${activePlan.durationHours} Hours`
-    : '8-Hour Cycle';
+  const handleNextSlide = useCallback(() => {
+    goToSlide(activeSlide + 1, 1);
+  }, [activeSlide, goToSlide]);
 
-  const expectedTotalReturn = calcAmount + calculatedProfit;
+  const handlePrevSlide = useCallback(() => {
+    goToSlide(activeSlide - 1, -1);
+  }, [activeSlide, goToSlide]);
+
+  useEffect(() => {
+    if (isCarouselPaused || isHoveringCarousel) return;
+    const timer = window.setInterval(() => {
+      setSlideDirection(1);
+      setActiveSlide((prev) => (prev + 1) % totalSlides);
+    }, 6500);
+    return () => window.clearInterval(timer);
+  }, [isCarouselPaused, isHoveringCarousel, totalSlides]);
 
   const faqs = [
     {
@@ -203,12 +316,11 @@ export default function LandingPage() {
             </Link>
 
             <div className="hidden md:flex items-center gap-7 text-xs font-medium text-white/70">
-              <a href="#vaults" className="hover:text-white transition-colors">Plans</a>
-              <a href="#calculator" className="hover:text-white transition-colors">Calculator</a>
-              <a href="#trading-bots" className="hover:text-white transition-colors">Trading Bots</a>
-              <a href="#security" className="hover:text-white transition-colors">Security</a>
-              <a href="#activity" className="hover:text-white transition-colors">Activity</a>
-              <a href="#faq" className="hover:text-white transition-colors">FAQ</a>
+              <a href="#vaults" className="hover:text-white transition-colors whitespace-nowrap shrink-0">Plans</a>
+              <a href="#trading-bots" className="hover:text-white transition-colors whitespace-nowrap shrink-0">Trading Bots</a>
+              <a href="#security" className="hover:text-white transition-colors whitespace-nowrap shrink-0">Security</a>
+              <a href="#testimonials" className="hover:text-white transition-colors whitespace-nowrap shrink-0">Testimonials</a>
+              <a href="#faq" className="hover:text-white transition-colors whitespace-nowrap shrink-0">FAQ</a>
             </div>
 
             <div className="hidden sm:flex items-center gap-2.5">
@@ -265,9 +377,9 @@ export default function LandingPage() {
               >
                 <div className="flex flex-col space-y-2.5 text-sm font-medium text-white/80">
                   <a href="#vaults" onClick={() => setMobileMenuOpen(false)} className="hover:text-primary py-1">Investment Plans</a>
-                  <a href="#calculator" onClick={() => setMobileMenuOpen(false)} className="hover:text-primary py-1">Profit Calculator</a>
                   <a href="#trading-bots" onClick={() => setMobileMenuOpen(false)} className="hover:text-primary py-1">Trading Bots</a>
                   <a href="#security" onClick={() => setMobileMenuOpen(false)} className="hover:text-primary py-1">Security &amp; Protection</a>
+                  <a href="#testimonials" onClick={() => setMobileMenuOpen(false)} className="hover:text-primary py-1">Client Testimonials</a>
                   <a href="#activity" onClick={() => setMobileMenuOpen(false)} className="hover:text-primary py-1">Live Activity</a>
                   <a href="#faq" onClick={() => setMobileMenuOpen(false)} className="hover:text-primary py-1">FAQ</a>
                 </div>
@@ -318,16 +430,16 @@ export default function LandingPage() {
 
             <div className="flex flex-col sm:flex-row gap-3 w-full sm:w-auto items-stretch sm:items-center justify-center max-w-sm sm:max-w-none">
               <Link to="/register" className="w-full sm:w-auto">
-                <Button size="lg" className="w-full sm:w-auto bg-primary text-slate-950 hover:bg-amber-400 font-semibold text-sm px-7 h-12 rounded-xl shadow-xl shadow-primary/25 gap-2 cursor-pointer">
+                <Button size="lg" className="w-full sm:w-auto bg-primary text-slate-950 hover:bg-amber-400 font-semibold text-sm px-7 h-12 rounded-xl shadow-xl shadow-primary/25 gap-2 cursor-pointer whitespace-nowrap">
                   <span>Start Investing Now</span>
                   <ArrowRight size={16} />
                 </Button>
               </Link>
 
-              <a href="#calculator" className="w-full sm:w-auto">
-                <Button size="lg" variant="outline" className="w-full sm:w-auto border-white/15 bg-white/[0.04] hover:bg-white/[0.08] text-white font-medium text-sm px-6 h-12 rounded-xl backdrop-blur-md gap-2 cursor-pointer">
-                  <Sliders size={15} className="text-primary" />
-                  <span>Calculate Profit</span>
+              <a href="#vaults" className="w-full sm:w-auto">
+                <Button size="lg" variant="outline" className="w-full sm:w-auto border-white/15 bg-white/[0.04] hover:bg-white/[0.08] text-white font-medium text-sm px-6 h-12 rounded-xl backdrop-blur-md gap-2 cursor-pointer whitespace-nowrap">
+                  <TrendingUp size={15} className="text-primary" />
+                  <span>Explore Investment Plans</span>
                 </Button>
               </a>
             </div>
@@ -458,139 +570,6 @@ export default function LandingPage() {
                     </div>
                   </div>
                 </div>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        {/* Interactive Yield Calculator */}
-        <section id="calculator" className="py-16 sm:py-20 px-4 sm:px-6 max-w-7xl mx-auto w-full">
-          <div className="rounded-3xl bg-[#0A0F18]/90 backdrop-blur-md border border-white/10 p-6 sm:p-10 shadow-2xl">
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
-              <div className="lg:col-span-7 space-y-6">
-                <div className="space-y-1.5">
-                  <span className="text-xs font-medium text-primary">Profit Calculator</span>
-                  <h2 className="text-2xl sm:text-4xl font-bold tracking-tight text-white">
-                    Calculate Your Returns
-                  </h2>
-                  <p className="text-sm text-white/60">
-                    Select an active plan and adjust your investment amount to preview your projected payout.
-                  </p>
-                </div>
-
-                <div className="space-y-2">
-                  <label className="text-xs font-medium text-white/65 block">Choose an Investment Plan</label>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                    {adminPlans.map((plan, idx) => {
-                      const isSelected = selectedPlanIndex === idx;
-                      const pVal =
-                        plan.profitType === 'fixed'
-                          ? `$${plan.profitValue?.toLocaleString()}`
-                          : `${plan.profitValue || plan.dailyROI || 0}%`;
-                      return (
-                        <button
-                          key={plan.id || idx}
-                          type="button"
-                          onClick={() => {
-                            setSelectedPlanIndex(idx);
-                            if (calcAmount < (plan.minDeposit || 100)) {
-                              setCalcAmount(plan.minDeposit || 100);
-                            } else if (calcAmount > (plan.maxDeposit || 100000)) {
-                              setCalcAmount(plan.maxDeposit || 100000);
-                            }
-                          }}
-                          className={`p-3.5 rounded-xl border text-left transition-all cursor-pointer ${
-                            isSelected
-                              ? 'bg-primary text-slate-950 border-primary font-semibold shadow-md'
-                              : 'bg-white/[0.03] border-white/10 text-white/80 hover:bg-white/[0.07]'
-                          }`}
-                        >
-                          <div className="truncate text-sm font-semibold">{plan.name}</div>
-                          <div className={`text-xs font-mono mt-0.5 ${isSelected ? 'text-slate-900 font-bold' : 'text-primary'}`}>
-                            {pVal} Return
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                <div className="space-y-3">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-medium text-white/65">Investment Amount (USD)</span>
-                    <span className="text-2xl font-mono tabular-nums font-bold text-primary">
-                      ${calcAmount.toLocaleString()}
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min={minDeposit}
-                    max={Math.max(minDeposit + 1000, maxDeposit)}
-                    step={minDeposit >= 1000 ? 500 : 100}
-                    value={calcAmount}
-                    onChange={(e) => setCalcAmount(Number(e.target.value))}
-                    className="w-full accent-primary h-2 bg-white/10 rounded-lg cursor-pointer"
-                  />
-                  <div className="flex justify-between text-xs font-mono tabular-nums text-white/45">
-                    <span>Min: ${minDeposit.toLocaleString()}</span>
-                    <span className="hidden sm:inline">Duration: {durationText}</span>
-                    <span>Max: ${maxDeposit.toLocaleString()}</span>
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-xs text-white/45 mr-1">Quick Amounts:</span>
-                  {[minDeposit, Math.round(minDeposit * 2), Math.round(minDeposit * 5), Math.min(maxDeposit, 25000), maxDeposit]
-                    .filter((v, i, arr) => arr.indexOf(v) === i && v >= minDeposit && v <= maxDeposit)
-                    .map((preset) => (
-                      <button
-                        key={preset}
-                        type="button"
-                        onClick={() => setCalcAmount(preset)}
-                        className="px-3 py-1 rounded-lg text-xs font-mono tabular-nums bg-white/[0.04] border border-white/10 text-white/75 hover:border-primary/50 hover:text-white cursor-pointer"
-                      >
-                        ${preset.toLocaleString()}
-                      </button>
-                    ))}
-                </div>
-              </div>
-
-              <div className="lg:col-span-5 bg-[#05080D]/85 rounded-2xl border border-primary/30 p-6 sm:p-7 space-y-5">
-                <div className="flex items-center justify-between pb-3.5 border-b border-white/[0.08]">
-                  <span className="text-xs font-medium text-white/50">Estimated Returns</span>
-                  <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-400">
-                    <CheckCircle2 size={13} />
-                    <span>{activePlan.name}</span>
-                  </span>
-                </div>
-
-                <div className="space-y-4 font-mono tabular-nums">
-                  <div>
-                    <span className="text-xs font-sans text-white/50 block">Projected Profit</span>
-                    <div className="text-3xl font-bold text-emerald-400 mt-1">
-                      +${Math.round(calculatedProfit).toLocaleString()}
-                    </div>
-                    <span className="text-xs font-sans text-white/45 mt-1 block">
-                      Duration: {durationText} · Settled to balance
-                    </span>
-                  </div>
-
-                  <div className="pt-4 border-t border-white/[0.07]">
-                    <span className="text-xs font-sans text-white/50 block">Total Return (Principal + Profit)</span>
-                    <div className="text-2xl font-bold text-white mt-1">
-                      ${Math.round(expectedTotalReturn).toLocaleString()}
-                    </div>
-                    <span className="text-xs text-primary font-medium mt-1 block">
-                      Rate: {isFixedProfit ? `$${profitValue} per unit` : `${profitValue}%`}
-                    </span>
-                  </div>
-                </div>
-
-                <Link to="/register" className="block w-full pt-1">
-                  <Button className="w-full bg-primary text-slate-950 hover:bg-amber-400 font-semibold text-sm h-11 rounded-xl shadow-lg shadow-primary/20 cursor-pointer">
-                    Start Earning With This Plan <ArrowRight size={15} className="ml-1.5" />
-                  </Button>
-                </Link>
               </div>
             </div>
           </div>
@@ -842,59 +821,240 @@ export default function LandingPage() {
           </div>
         </section>
 
-        {/* Testimonials */}
-        <section id="testimonials" className="py-16 sm:py-20 px-4 sm:px-6 max-w-7xl mx-auto w-full">
-          <div className="text-center max-w-2xl mx-auto mb-12 space-y-2">
-            <span className="text-xs font-medium text-primary">Client Feedback</span>
-            <h2 className="text-2xl sm:text-4xl font-bold tracking-tight text-white">
-              Trusted by Global Investors
-            </h2>
-            <div className="flex justify-center gap-1 pt-1">
-              {[...Array(5)].map((_, i) => (
-                <Star key={i} className="size-4 fill-primary text-primary" />
-              ))}
+        {/* Interactive Testimonial Slides */}
+        <section
+          id="testimonials"
+          className="py-16 sm:py-20 px-4 sm:px-6 max-w-7xl mx-auto w-full"
+          onMouseEnter={() => setIsHoveringCarousel(true)}
+          onMouseLeave={() => setIsHoveringCarousel(false)}
+          onKeyDown={(e) => {
+            if (e.key === 'ArrowRight') handleNextSlide();
+            if (e.key === 'ArrowLeft') handlePrevSlide();
+          }}
+        >
+          <div className="flex flex-col md:flex-row md:items-end justify-between gap-6 mb-10">
+            <div className="space-y-2 max-w-2xl">
+              <span className="text-xs font-medium text-primary block">Client Feedback</span>
+              <h2 className="text-2xl sm:text-4xl font-bold tracking-tight text-white [text-wrap:balance]">
+                Trusted by Global Investors
+              </h2>
+              <p className="text-sm text-white/60">
+                Verified accounts sharing real vault allocations, settlement times, and cycle reliability.
+              </p>
+            </div>
+
+            <div className="flex items-center gap-3 self-start md:self-auto">
+              <span className="text-xs font-mono tabular-nums text-white/55 mr-1">
+                {String(activeSlide + 1).padStart(2, '0')} / {String(totalSlides).padStart(2, '0')}
+              </span>
+              <button
+                type="button"
+                onClick={() => setIsCarouselPaused((prev) => !prev)}
+                aria-label={isCarouselPaused ? 'Play testimonial slideshow' : 'Pause testimonial slideshow'}
+                className="size-11 rounded-xl bg-white/[0.04] border border-white/10 hover:border-primary/50 hover:bg-white/[0.08] text-white/75 hover:text-white flex items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary cursor-pointer"
+              >
+                {isCarouselPaused ? <Play size={15} /> : <Pause size={15} />}
+              </button>
+              <button
+                type="button"
+                onClick={handlePrevSlide}
+                aria-label="Previous testimonial slide"
+                className="size-11 rounded-xl bg-white/[0.04] border border-white/10 hover:border-primary/50 hover:bg-white/[0.08] text-white flex items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary cursor-pointer"
+              >
+                <ChevronLeft size={18} />
+              </button>
+              <button
+                type="button"
+                onClick={handleNextSlide}
+                aria-label="Next testimonial slide"
+                className="size-11 rounded-xl bg-primary text-slate-950 hover:bg-amber-400 flex items-center justify-center transition-colors shadow-lg shadow-primary/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary cursor-pointer"
+              >
+                <ChevronRight size={18} />
+              </button>
             </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-            {[
-              {
-                name: 'Julian Montgomery',
-                location: 'Zurich, Switzerland',
-                flag: '🇨🇭',
-                quote: 'GoldBrick made managing automated crypto returns seamless. Withdrawals settle reliably without unnecessary friction.',
-                portfolio: '$120,000 Active Vault'
-              },
-              {
-                name: 'Dr. Evelyn Vance',
-                location: 'London, United Kingdom',
-                flag: '🇬🇧',
-                quote: 'Cold hardware custody and clear audit tracking give me real confidence. My USDT payouts arrive within minutes.',
-                portfolio: '$65,000 Active Plan'
-              },
-              {
-                name: 'Marcus Sterling',
-                location: 'Austin, Texas, USA',
-                flag: '🇺🇸',
-                quote: 'Started on the Starter Vault and scaled up within my first month. The support team replies quickly whenever needed.',
-                portfolio: '$25,000 Active Plan'
-              }
-            ].map((item, idx) => (
-              <div key={idx} className="p-6 rounded-2xl bg-[#0A0F18]/90 border border-white/10 flex flex-col justify-between space-y-5">
-                <p className="text-sm text-white/75 leading-relaxed">
-                  &ldquo;{item.quote}&rdquo;
-                </p>
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
+            {/* Active Spotlight Slide */}
+            <div
+              className="lg:col-span-7 rounded-3xl bg-[#0A0F18]/90 backdrop-blur-md border border-white/10 p-6 sm:p-9 flex flex-col justify-between relative overflow-hidden min-h-[360px]"
+              onTouchStart={(e) => {
+                touchStartXRef.current = e.touches[0]?.clientX ?? null;
+              }}
+              onTouchEnd={(e) => {
+                if (touchStartXRef.current === null) return;
+                const endX = e.changedTouches[0]?.clientX ?? touchStartXRef.current;
+                const deltaX = endX - touchStartXRef.current;
+                touchStartXRef.current = null;
+                if (Math.abs(deltaX) > 45) {
+                  if (deltaX < 0) handleNextSlide();
+                  else handlePrevSlide();
+                }
+              }}
+            >
+              <AnimatePresence mode="wait" initial={false}>
+                {(() => {
+                  const current = INVESTOR_TESTIMONIALS[activeSlide];
+                  return (
+                    <motion.div
+                      key={activeSlide}
+                      initial={{ opacity: 0, x: slideDirection * 24 }}
+                      animate={{ opacity: 1, x: 0 }}
+                      exit={{ opacity: 0, x: slideDirection * -24 }}
+                      transition={{ duration: 0.28, ease: [0.16, 1, 0.3, 1] }}
+                      className="flex flex-col justify-between h-full space-y-7"
+                    >
+                      <div className="space-y-6">
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <div className="flex items-center gap-1" aria-label="5 out of 5 stars">
+                            {[...Array(5)].map((_, i) => (
+                              <Star key={i} className="size-4 fill-primary text-primary" />
+                            ))}
+                          </div>
+                          <div className="flex items-center gap-2 text-xs text-white/55">
+                            <CheckCircle2 size={14} className="text-emerald-400 shrink-0" />
+                            <span>Verified Account</span>
+                            <span aria-hidden="true">·</span>
+                            <span className="text-primary font-medium">{current.tier}</span>
+                          </div>
+                        </div>
 
-                <div className="pt-4 border-t border-white/[0.07]">
-                  <div className="flex items-center gap-2">
-                    <span className="text-sm">{item.flag}</span>
-                    <span className="text-sm font-semibold text-white">{item.name}</span>
-                  </div>
-                  <span className="text-xs text-white/45 block mt-0.5">{item.location}</span>
-                  <span className="text-xs text-primary font-mono font-medium block mt-1">{item.portfolio}</span>
-                </div>
+                        <div className="space-y-4">
+                          <Quote size={26} className="text-primary/40" aria-hidden="true" />
+                          <blockquote className="text-lg sm:text-xl md:text-2xl text-white/95 font-medium leading-relaxed">
+                            &ldquo;{current.quote}&rdquo;
+                          </blockquote>
+                        </div>
+                      </div>
+
+                      <div className="pt-6 border-t border-white/[0.08] space-y-5">
+                        <div className="flex items-center justify-between gap-4">
+                          <div className="flex items-center gap-3.5 min-w-0">
+                            <div className="size-12 rounded-full bg-gradient-to-br from-primary/25 via-amber-500/15 to-transparent border border-primary/40 flex items-center justify-center font-bold text-sm text-primary shrink-0">
+                              {current.initials}
+                            </div>
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2">
+                                <span className="text-base font-semibold text-white truncate">
+                                  {current.name}
+                                </span>
+                                <span className="text-sm shrink-0" aria-hidden="true">
+                                  {current.flag}
+                                </span>
+                              </div>
+                              <p className="text-xs text-white/55 truncate mt-0.5">
+                                {current.role} · {current.location}
+                              </p>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-3 gap-4 pt-4 border-t border-white/[0.06] font-mono tabular-nums text-xs">
+                          <div>
+                            <span className="font-sans text-[11px] text-white/45 block">Active Capital</span>
+                            <span className="text-sm sm:text-base font-semibold text-white mt-0.5 block">
+                              {current.allocated}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="font-sans text-[11px] text-white/45 block">Withdrawal Speed</span>
+                            <span className="text-sm sm:text-base font-semibold text-emerald-400 mt-0.5 block">
+                              {current.payoutSpeed}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="font-sans text-[11px] text-white/45 block">Track Record</span>
+                            <span className="text-sm sm:text-base font-semibold text-primary mt-0.5 block">
+                              {current.cycles}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    </motion.div>
+                  );
+                })()}
+              </AnimatePresence>
+
+              {/* Progress Slide Segments */}
+              <div className="grid grid-cols-6 gap-1.5 mt-7 pt-1" role="tablist" aria-label="Select testimonial slide">
+                {INVESTOR_TESTIMONIALS.map((item, idx) => {
+                  const isCurrent = idx === activeSlide;
+                  return (
+                    <button
+                      key={item.name}
+                      type="button"
+                      role="tab"
+                      aria-selected={isCurrent}
+                      aria-label={`View testimonial from ${item.name}`}
+                      onClick={() => goToSlide(idx)}
+                      className="py-2 group cursor-pointer focus-visible:outline-none"
+                    >
+                      <span
+                        className={`block h-1 w-full rounded-full transition-colors duration-200 ${
+                          isCurrent
+                            ? 'bg-primary'
+                            : 'bg-white/15 group-hover:bg-white/35'
+                        }`}
+                      />
+                    </button>
+                  );
+                })}
               </div>
-            ))}
+            </div>
+
+            {/* Interactive Investor Slide Selector Rail (Desktop) */}
+            <div className="lg:col-span-5 rounded-3xl bg-[#0A0F18]/90 backdrop-blur-md border border-white/10 divide-y divide-white/[0.07] overflow-hidden flex flex-col justify-between">
+              {INVESTOR_TESTIMONIALS.map((item, idx) => {
+                const isSelected = idx === activeSlide;
+                return (
+                  <button
+                    key={item.name}
+                    type="button"
+                    onClick={() => goToSlide(idx)}
+                    className={`w-full text-left px-5 py-4 flex items-center justify-between gap-4 transition-colors cursor-pointer focus-visible:outline-none focus-visible:bg-white/[0.08] ${
+                      isSelected
+                        ? 'bg-primary/[0.09] text-white'
+                        : 'hover:bg-white/[0.04] text-white/70'
+                    }`}
+                  >
+                    <div className="flex items-center gap-3.5 min-w-0">
+                      <span
+                        className={`text-xs font-mono tabular-nums shrink-0 ${
+                          isSelected ? 'text-primary font-semibold' : 'text-white/35'
+                        }`}
+                      >
+                        {String(idx + 1).padStart(2, '0')}
+                      </span>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span className={`text-sm font-semibold truncate ${isSelected ? 'text-white' : 'text-white/85'}`}>
+                            {item.name}
+                          </span>
+                          <span className="text-xs shrink-0" aria-hidden="true">
+                            {item.flag}
+                          </span>
+                        </div>
+                        <p className="text-xs text-white/45 truncate mt-0.5">
+                          {item.location} · {item.tier}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-3 shrink-0">
+                      <span className={`text-xs font-mono tabular-nums font-semibold ${isSelected ? 'text-primary' : 'text-white/55'}`}>
+                        {item.allocated}
+                      </span>
+                      <ArrowUpRight
+                        size={15}
+                        className={`transition-transform ${
+                          isSelected ? 'text-primary translate-x-0.5 -translate-y-0.5' : 'text-white/25'
+                        }`}
+                      />
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </section>
 
@@ -983,7 +1143,7 @@ export default function LandingPage() {
                 <li><a href="#vaults" className="hover:text-primary transition-colors">Starter Vault</a></li>
                 <li><a href="#vaults" className="hover:text-primary transition-colors">Private Wealth Tier</a></li>
                 <li><a href="#vaults" className="hover:text-primary transition-colors">Sovereign Institutional</a></li>
-                <li><a href="#calculator" className="hover:text-primary transition-colors">Profit Calculator</a></li>
+                <li><a href="#testimonials" className="hover:text-primary transition-colors">Client Testimonials</a></li>
               </ul>
             </div>
 
